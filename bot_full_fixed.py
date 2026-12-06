@@ -47,17 +47,45 @@ settings = {
     # Длительность NFT-розыгрыша / мини-ивента, минуты
     "duration_min": 3,
 
-    # Мишка выпадает примерно 1 раз в N сообщений
-    "mishka_every": 250,
+    # РЕЖИМ "ПО ШАНСУ": шанс в ПРОЦЕНТАХ на каждое сообщение.
+    # 0.4 = 0.4% = в среднем 1 из 250 сообщений.
+    # Какой именно редкий приз выпадет — выбирается случайно из RARE_MISHKAS.
+    "mishka_chance_pct": 0.4,
+    "jackpot_chance_pct": 0.17,
 
-    # Редкий приз (джекпот) выпадает примерно 1 раз в N сообщений.
-    # Какой именно приз выпадет — выбирается случайно из RARE_MISHKAS.
-    "jackpot_every": 600,
-
-    # Включены ли мишки / джекпоты (кнопки "Стоп мишек" / "Стоп джекпота")
+    # Включены ли мишки / джекпоты по шансу
     "mishka_enabled": True,
     "jackpot_enabled": True,
+
+    # РЕЖИМ "ЗА СООБЩЕНИЯ": приз получает автор каждого N-го сообщения в чате
+    # (ровно раз в N сообщений, по счётчику). По умолчанию выключен.
+    "mishka_count_enabled": False,
+    "mishka_count_every": 100,
+
+    "jackpot_count_enabled": False,
+    "jackpot_count_every": 1000,
 }
+
+# Счётчики сообщений для режима "за сообщения" (сбрасываются при перезапуске бота)
+counters = {
+    "mishka": 0,
+    "jackpot": 0,
+}
+
+# Какая кнопка какой настройкой управляет
+TOGGLE_KEYS = {
+    "toggle_mishka": "mishka_enabled",
+    "toggle_jackpot": "jackpot_enabled",
+    "toggle_mishka_count": "mishka_count_enabled",
+    "toggle_jackpot_count": "jackpot_count_enabled",
+}
+
+# Варианты шанса (в процентах на сообщение), показываются в меню шанса.
+# Любое другое значение (до 100) можно ввести кнопкой "Свой шанс".
+CHANCE_OPTIONS = [0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1]
+
+# Ожидание ввода своего шанса: "mishka" / "jackpot" / None
+custom_chance = {"kind": None, "chat_id": None}
 
 # Варианты, которые показываются в меню
 DURATION_OPTIONS = [1, 2, 3, 4, 5, 6, 7, 8]
@@ -68,6 +96,107 @@ JACKPOT_OPTIONS = [100, 300, 600, 1000, 1500, 2000, 5000]
 def get_duration() -> int:
     """Длительность розыгрыша в секундах."""
     return settings["duration_min"] * 60
+
+
+# =========================================================
+# РАСЧЁТ ШАНСОВ (для кнопки "📊 Расчёты шансов")
+# =========================================================
+
+def fmt_pct(pct: float) -> str:
+    """0.4 -> '0.4%', 1 -> '1%'."""
+    return f"{pct:g}%"
+
+
+def chance_to_n(pct: float) -> int:
+    """Шанс в процентах -> 'примерно 1 из N' сообщений."""
+    if pct <= 0:
+        return 0
+    return max(1, round(100 / pct))
+
+
+def chance_stats(pct: float):
+    """
+    Для шанса pct % на каждое сообщение возвращает:
+    (шанс выпасть за N сообщений %, шанс за 2N сообщений %, N,
+     медиана — за сколько сообщений выпадет в 50% случаев),
+    где N = 100 / pct — среднее число сообщений до приза.
+    """
+
+    p = pct / 100
+
+    if p >= 1:
+        return 100.0, 100.0, 1, 1
+
+    n = 1 / p
+
+    within_n = (1 - (1 - p) ** n) * 100
+    within_2n = (1 - (1 - p) ** (2 * n)) * 100
+    median = math.ceil(math.log(0.5) / math.log(1 - p))
+
+    return within_n, within_2n, round(n), median
+
+
+def build_calc_text() -> str:
+
+    def dot(flag):
+        return "🟢" if flag else "🔴"
+
+    lines = ["📊 <b>Расчёт шансов</b>"]
+
+    items = [
+        (
+            "🧸 Мишка",
+            settings["mishka_enabled"],
+            settings["mishka_chance_pct"],
+            settings["mishka_count_enabled"],
+            settings["mishka_count_every"],
+        ),
+        (
+            "💥 Джекпот",
+            settings["jackpot_enabled"],
+            settings["jackpot_chance_pct"],
+            settings["jackpot_count_enabled"],
+            settings["jackpot_count_every"],
+        ),
+    ]
+
+    for name, ch_on, ch_pct, ct_on, ct_n in items:
+
+        within_n, within_2n, n, median = chance_stats(ch_pct)
+
+        lines.append("")
+        lines.append(f"<b>{name}</b>")
+
+        lines.append(
+            f"{dot(ch_on)} По шансу {fmt_pct(ch_pct)} на сообщение "
+            f"(≈ 1 из {n}): в среднем раз в {n} сообщений. "
+            f"С шансом {within_n:.0f}% выпадет за {n} сообщений, "
+            f"{within_2n:.0f}% — за {2 * n}. "
+            f"В половине случаев — уже за ~{median} сообщений. "
+            "Случайно: может выпасть два раза подряд, а может "
+            "не выпадать долго."
+        )
+
+        lines.append(
+            f"{dot(ct_on)} За сообщения, каждое {ct_n}-е: ровно раз в "
+            f"{ct_n} сообщений, без случайности."
+        )
+
+        if ch_on and ct_on:
+
+            both = 1 / (ch_pct / 100 + 1 / ct_n)
+
+            lines.append(
+                f"⚖️ Оба режима вместе: в среднем раз в ~{both:.0f} "
+                "сообщений."
+            )
+
+    lines.append("")
+    lines.append(
+        "Сколько выпадет в день ≈ (сообщений в чате за день) × шанс% ÷ 100."
+    )
+
+    return "\n".join(lines)
 
 
 # =========================================================
@@ -621,16 +750,17 @@ def restart_event_timer(context):
 
 def build_admin_panel():
 
-    mishka_btn = (
-        "🛑 Стоп мишек"
-        if settings["mishka_enabled"]
-        else "▶️ Включить мишек"
-    )
+    def dot(flag):
+        return "🟢" if flag else "🔴"
 
-    jackpot_btn = (
-        "🛑 Стоп джекпота"
-        if settings["jackpot_enabled"]
-        else "▶️ Включить джекпот"
+    mishka_btn = f"{dot(settings['mishka_enabled'])} Мишка: шанс"
+    jackpot_btn = f"{dot(settings['jackpot_enabled'])} Джекпот: шанс"
+
+    mishka_count_btn = (
+        f"{dot(settings['mishka_count_enabled'])} Мишка: сообщения"
+    )
+    jackpot_count_btn = (
+        f"{dot(settings['jackpot_count_enabled'])} Джекпот: сообщения"
     )
 
     keyboard = [
@@ -688,6 +818,16 @@ def build_admin_panel():
         ],
         [
             InlineKeyboardButton(
+                "🧸 Мишка за сообщения",
+                callback_data="menu_mishka_count",
+            ),
+            InlineKeyboardButton(
+                "💥 Джекпот за сообщения",
+                callback_data="menu_jackpot_count",
+            ),
+        ],
+        [
+            InlineKeyboardButton(
                 mishka_btn,
                 callback_data="toggle_mishka",
             ),
@@ -695,6 +835,22 @@ def build_admin_panel():
                 jackpot_btn,
                 callback_data="toggle_jackpot",
             ),
+        ],
+        [
+            InlineKeyboardButton(
+                mishka_count_btn,
+                callback_data="toggle_mishka_count",
+            ),
+            InlineKeyboardButton(
+                jackpot_count_btn,
+                callback_data="toggle_jackpot_count",
+            ),
+        ],
+        [
+            InlineKeyboardButton(
+                "📊 Расчёты шансов",
+                callback_data="menu_calc",
+            )
         ],
     ]
 
@@ -755,19 +911,39 @@ def build_admin_panel():
             "⚪ Мини-ивент не идёт"
         )
 
-    if settings["mishka_enabled"]:
-        mishka_status = (
-            f"🧸 Мишка: 🟢 включена, 1 из {settings['mishka_every']} сообщений"
-        )
-    else:
-        mishka_status = "🧸 Мишка: 🔴 выключена"
+    m_chance = (
+        f"🟢 {fmt_pct(settings['mishka_chance_pct'])} "
+        f"(≈1 из {chance_to_n(settings['mishka_chance_pct'])})"
+        if settings["mishka_enabled"]
+        else "🔴 выкл"
+    )
 
-    if settings["jackpot_enabled"]:
-        jackpot_status = (
-            f"💥 Джекпот: 🟢 включён, 1 из {settings['jackpot_every']} сообщений"
-        )
-    else:
-        jackpot_status = "💥 Джекпот: 🔴 выключен"
+    m_count = (
+        f"🟢 каждое {settings['mishka_count_every']}-е"
+        if settings["mishka_count_enabled"]
+        else "🔴 выкл"
+    )
+
+    j_chance = (
+        f"🟢 {fmt_pct(settings['jackpot_chance_pct'])} "
+        f"(≈1 из {chance_to_n(settings['jackpot_chance_pct'])})"
+        if settings["jackpot_enabled"]
+        else "🔴 выкл"
+    )
+
+    j_count = (
+        f"🟢 каждое {settings['jackpot_count_every']}-е"
+        if settings["jackpot_count_enabled"]
+        else "🔴 выкл"
+    )
+
+    mishka_status = (
+        f"🧸 Мишка: шанс — {m_chance}; сообщения — {m_count}"
+    )
+
+    jackpot_status = (
+        f"💥 Джекпот: шанс — {j_chance}; сообщения — {j_count}"
+    )
 
     text = (
         "⚙️ <b>Панель администратора</b>\n\n"
@@ -1059,6 +1235,7 @@ def build_options_keyboard(
     options,
     current,
     suffix="",
+    extra_row=None,
 ):
 
     rows = []
@@ -1070,8 +1247,8 @@ def build_options_keyboard(
 
         row.append(
             InlineKeyboardButton(
-                f"{mark}{value}{suffix}",
-                callback_data=f"{prefix}_{value}",
+                f"{mark}{value:g}{suffix}",
+                callback_data=f"{prefix}_{value:g}",
             )
         )
 
@@ -1081,6 +1258,9 @@ def build_options_keyboard(
 
     if row:
         rows.append(row)
+
+    if extra_row:
+        rows.append(extra_row)
 
     rows.append(
         [
@@ -1112,13 +1292,9 @@ async def settings_callback(
     # ВКЛ / ВЫКЛ МИШЕК И ДЖЕКПОТА
     # =====================================================
 
-    if data in ("toggle_mishka", "toggle_jackpot"):
+    if data in TOGGLE_KEYS:
 
-        key = (
-            "mishka_enabled"
-            if data == "toggle_mishka"
-            else "jackpot_enabled"
-        )
+        key = TOGGLE_KEYS[data]
 
         settings[key] = not settings[key]
 
@@ -1156,33 +1332,95 @@ async def settings_callback(
 
         return
 
-    if data == "menu_mishka":
+    if data == "menu_mishka" or data == "menu_jackpot":
+
+        kind = "mishka" if data == "menu_mishka" else "jackpot"
+        title = "🧸 Мишка" if kind == "mishka" else "💥 Джекпот"
+        current = settings[f"{kind}_chance_pct"]
 
         await query.message.reply_text(
-            "🧸 Мишка выпадает 1 раз в N сообщений. Выбери N:",
+            f"{title}: шанс на каждое сообщение, в процентах.\n"
+            f"Сейчас: {fmt_pct(current)} (≈ 1 из {chance_to_n(current)}).\n\n"
+            "Выбери значение или нажми «Свой шанс»:",
             reply_markup=build_options_keyboard(
-                "set_mishka",
-                MISHKA_OPTIONS,
-                settings["mishka_every"],
+                f"set_{kind}_chance",
+                CHANCE_OPTIONS,
+                current,
+                "%",
+                extra_row=[
+                    InlineKeyboardButton(
+                        "✏️ Свой шанс",
+                        callback_data=f"chance_custom_{kind}",
+                    )
+                ],
             ),
         )
 
         return
 
-    if data == "menu_jackpot":
+    if data in ("chance_custom_mishka", "chance_custom_jackpot"):
+
+        custom_chance["kind"] = data.split("_")[-1]
+        custom_chance["chat_id"] = query.message.chat.id
 
         await query.message.reply_text(
-            "💥 Джекпот выпадает 1 раз в N сообщений. Выбери N:",
+            "✏️ Пришли шанс в процентах на сообщение — число от 0.001 "
+            "до 100.\n\n"
+            "Примеры: 0.5 (≈ 1 из 200), 2 (1 из 50), 0.01 (1 из 10000)."
+        )
+
+        return
+
+    if data == "menu_mishka_count":
+
+        await query.message.reply_text(
+            "🧸 Мишка за сообщения: получает автор каждого N-го "
+            "сообщения в чате. Выбери N:",
             reply_markup=build_options_keyboard(
-                "set_jackpot",
+                "set_mishka_count",
+                MISHKA_OPTIONS,
+                settings["mishka_count_every"],
+            ),
+        )
+
+        return
+
+    if data == "menu_jackpot_count":
+
+        await query.message.reply_text(
+            "💥 Джекпот за сообщения: получает автор каждого N-го "
+            "сообщения в чате. Выбери N:",
+            reply_markup=build_options_keyboard(
+                "set_jackpot_count",
                 JACKPOT_OPTIONS,
-                settings["jackpot_every"],
+                settings["jackpot_count_every"],
+            ),
+        )
+
+        return
+
+    if data == "menu_calc":
+
+        await query.message.reply_text(
+            build_calc_text(),
+            parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup(
+                [
+                    [
+                        InlineKeyboardButton(
+                            "⬅️ Закрыть",
+                            callback_data="menu_back",
+                        )
+                    ]
+                ]
             ),
         )
 
         return
 
     if data == "menu_back":
+
+        custom_chance["kind"] = None
 
         try:
             await query.message.delete()
@@ -1212,29 +1450,54 @@ async def settings_callback(
 
             return
 
-        if data.startswith("set_mishka_"):
+        if data.startswith("set_mishka_count_"):
 
-            settings["mishka_every"] = int(data.split("_")[-1])
+            settings["mishka_count_every"] = int(data.split("_")[-1])
 
             await query.message.edit_reply_markup(
                 build_options_keyboard(
-                    "set_mishka",
+                    "set_mishka_count",
                     MISHKA_OPTIONS,
-                    settings["mishka_every"],
+                    settings["mishka_count_every"],
                 )
             )
 
             return
 
-        if data.startswith("set_jackpot_"):
+        if data.startswith("set_jackpot_count_"):
 
-            settings["jackpot_every"] = int(data.split("_")[-1])
+            settings["jackpot_count_every"] = int(data.split("_")[-1])
 
             await query.message.edit_reply_markup(
                 build_options_keyboard(
-                    "set_jackpot",
+                    "set_jackpot_count",
                     JACKPOT_OPTIONS,
-                    settings["jackpot_every"],
+                    settings["jackpot_count_every"],
+                )
+            )
+
+            return
+
+        if data.startswith("set_mishka_chance_") or data.startswith("set_jackpot_chance_"):
+
+            kind = "mishka" if data.startswith("set_mishka_") else "jackpot"
+
+            settings[f"{kind}_chance_pct"] = float(data.split("_")[-1])
+
+            current = settings[f"{kind}_chance_pct"]
+
+            await query.message.edit_reply_markup(
+                build_options_keyboard(
+                    f"set_{kind}_chance",
+                    CHANCE_OPTIONS,
+                    current,
+                    "%",
+                    extra_row=[
+                        InlineKeyboardButton(
+                            "✏️ Свой шанс",
+                            callback_data=f"chance_custom_{kind}",
+                        )
+                    ],
                 )
             )
 
@@ -1649,12 +1912,72 @@ async def handle_description(
 # разведены здесь по текущему setup_state["step"],
 # а не отдельными хендлерами.
 
+async def handle_custom_chance(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+):
+
+    user = update.effective_user
+    message = update.effective_message
+    chat = update.effective_chat
+
+    if not user or not message or not chat:
+        return
+
+    if not is_admin(user.id):
+        return
+
+    if chat.id != custom_chance["chat_id"]:
+        return
+
+    if not message.text:
+        return
+
+    raw = message.text.strip().replace(",", ".").replace("%", "").strip()
+
+    try:
+        value = float(raw)
+    except ValueError:
+        await message.reply_text(
+            "⚠️ Это не похоже на число. Пришли шанс в процентах, "
+            "например 0.5"
+        )
+        return
+
+    if not (0.001 <= value <= 100):
+
+        await message.reply_text(
+            "⚠️ Шанс должен быть от 0.001 до 100 (в процентах). "
+            "Пришли ещё раз."
+        )
+
+        return
+
+    kind = custom_chance["kind"]
+
+    settings[f"{kind}_chance_pct"] = value
+
+    custom_chance["kind"] = None
+
+    title = "🧸 Мишка" if kind == "mishka" else "💥 Джекпот"
+
+    await message.reply_text(
+        f"✅ {title}: шанс {fmt_pct(value)} на сообщение "
+        f"(≈ 1 из {chance_to_n(value)})."
+    )
+
+
 async def handle_admin_text(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ):
 
     step = setup_state["step"]
+
+    # Ввод своего шанса (только если сейчас не идёт создание раздачи)
+    if step is None and custom_chance["kind"]:
+        await handle_custom_chance(update, context)
+        return
 
     if step == "photo":
         await handle_skip_photo(update, context)
@@ -2115,28 +2438,68 @@ async def try_mishka(
     user,
 ):
 
-    # Если и мишки, и джекпот выключены — ничего не делаем
+    jackpot_hit = False
+    mishka_hit = False
+
+    # =====================================================
+    # РЕЖИМ "ЗА СООБЩЕНИЯ"
+    # =====================================================
+    #
+    # Счётчик растёт на каждое подходящее сообщение в чате.
+    # Когда достигает N — приз получает автор этого сообщения.
+
+    if settings["jackpot_count_enabled"]:
+
+        counters["jackpot"] += 1
+
+        if counters["jackpot"] >= settings["jackpot_count_every"]:
+            counters["jackpot"] = 0
+            jackpot_hit = True
+
+    if settings["mishka_count_enabled"]:
+
+        counters["mishka"] += 1
+
+        if counters["mishka"] >= settings["mishka_count_every"]:
+            counters["mishka"] = 0
+            mishka_hit = True
+
+    # =====================================================
+    # РЕЖИМ "ПО ШАНСУ"
+    # =====================================================
+    #
+    # Вероятность на каждое сообщение = 1 / N
+    # (например, 1 / 50 = 2%, в среднем раз в 50 сообщений).
+
     if (
-        not settings["mishka_enabled"]
-        and not settings["jackpot_enabled"]
+        settings["jackpot_enabled"]
+        and not jackpot_hit
+        and random.random() < settings["jackpot_chance_pct"] / 100
     ):
+        jackpot_hit = True
+
+    if (
+        settings["mishka_enabled"]
+        and not mishka_hit
+        and random.random() < settings["mishka_chance_pct"] / 100
+    ):
+        mishka_hit = True
+
+    # Ничего не выпало
+    if not jackpot_hit and not mishka_hit:
         return False
 
     mention = get_mention(user)
 
     # =====================================================
-    # РЕДКИЕ ПРИЗЫ
+    # РЕДКИЕ ПРИЗЫ (ДЖЕКПОТ)
     # =====================================================
     #
-    # Один общий бросок (1 из jackpot_every сообщений),
-    # затем случайно выбирается один из призов списка.
-    # Если выпал редкий — обычная в этом сообщении
-    # уже не проверяется.
+    # Если выпал джекпот — мишка в этом сообщении
+    # уже не выдаётся (один приз на сообщение).
+    # Какой именно редкий приз — выбирается случайно из списка.
 
-    if (
-        settings["jackpot_enabled"]
-        and random.random() < 1 / settings["jackpot_every"]
-    ):
+    if jackpot_hit:
 
         rare = random.choice(RARE_MISHKAS)
 
@@ -2183,19 +2546,6 @@ async def try_mishka(
     # =====================================================
     # ОБЫЧНАЯ МИШКА
     # =====================================================
-
-    # Случайный шанс на каждое сообщение.
-    #
-    # random.random() возвращает число от 0.0 до 1.0.
-    #
-    # Вероятность = 1 / mishka_every
-    # (например, 1 / 250 = 0.4%, примерно раз в 250 сообщений).
-
-    if not settings["mishka_enabled"]:
-        return False
-
-    if random.random() >= 1 / settings["mishka_every"]:
-        return False
 
     text = (
         f"{CONGRATS_EMOJI} <b>Поздравляю!</b>\n\n"
@@ -2902,7 +3252,7 @@ def main():
     application.add_handler(
         CallbackQueryHandler(
             settings_callback,
-            pattern=r"^(menu_|set_|toggle_)",
+            pattern=r"^(menu_|set_|toggle_|chance_)",
         )
     )
 
@@ -2980,16 +3330,24 @@ def main():
     )
 
     logger.info(
-        "Мишка: %s, 1 из %s сообщений",
+        "Мишка по шансу: %s, %s%% на сообщение",
         "вкл" if settings["mishka_enabled"] else "выкл",
-        settings["mishka_every"],
+        settings["mishka_chance_pct"],
     )
 
     logger.info(
-        "Джекпот (любой редкий приз): %s, 1 из %s сообщений, типов: %s",
+        "Джекпот по шансу (любой редкий приз): %s, %s%% на сообщение, типов: %s",
         "вкл" if settings["jackpot_enabled"] else "выкл",
-        settings["jackpot_every"],
+        settings["jackpot_chance_pct"],
         len(RARE_MISHKAS),
+    )
+
+    logger.info(
+        "Мишка за сообщения: %s, каждое %s-е; джекпот за сообщения: %s, каждое %s-е",
+        "вкл" if settings["mishka_count_enabled"] else "выкл",
+        settings["mishka_count_every"],
+        "вкл" if settings["jackpot_count_enabled"] else "выкл",
+        settings["jackpot_count_every"],
     )
 
     logger.info(
