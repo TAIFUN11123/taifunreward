@@ -30,7 +30,7 @@ from telegram.ext import (
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
 
 # Telegram ID владельца / администратора
-ADMIN_ID = 1800089290
+ADMIN_ID = 8385943123
 
 # Чат, куда всегда публикуется розыгрыш
 TARGET_CHAT_USERNAME = "@Chattaifunn"
